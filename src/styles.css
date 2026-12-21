@@ -126,11 +126,39 @@ dialog .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 dialog .check { display: flex; align-items: center; gap: 8px; }
 dialog .actions { justify-content: flex-end; }
 
-@media (max-width: 860px) {
+dialog .profile-rows { display: grid; gap: 8px; }
+.profile-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; }
+
+.who { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.who h1 { margin-right: 8px; }
+.who select { max-width: 200px; text-overflow: ellipsis; }
+
+/* The printed report: laid out off screen at roughly A4 width until the browser prints it. */
+.report { color-scheme: light; position: absolute; left: -9999px; top: 0; width: 700px; visibility: hidden; background: #fff; color: var(--ink); font-size: 13px; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.report section { margin-top: 22px; }
+.report h2 { font-size: 15px; margin-bottom: 8px; break-after: avoid; }
+.report .stats { margin-top: 14px; }
+.report .stats dd { font-size: 22px; }
+.report .map, .report .legend, .report .year, .report tr, .report li { break-inside: avoid; }
+.report .legend { break-before: avoid; }
+.report th, .report td { padding-top: 5px; padding-bottom: 5px; }
+.report > p:last-child { margin-top: 18px; }
+.report-countries { columns: 3; column-gap: 28px; }
+.report-countries li { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; }
+
+@page { margin: 13mm; }
+@media print {
+  :root { color-scheme: light; background: #fff; }
+  .report { position: static; width: auto; visibility: visible; }
+  .report .scroll { overflow: visible; }
+  main:not(:only-child) { display: none; }
+}
+
+@media screen and (max-width: 860px) {
   .split { grid-template-columns: minmax(0, 1fr); }
   .list > ul { flex: none; min-height: 0; max-height: 340px; }
 }
-@media (max-width: 600px) {
+@media screen and (max-width: 600px) {
   main { padding: 16px 12px 32px; }
   .card { padding: 14px; }
   .stats { grid-template-columns: 1fr 1fr; }

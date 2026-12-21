@@ -46,15 +46,17 @@ interface Props {
   active: Set<string> | null // when set, every other country is dimmed
   onSelect: (code: string | null) => void
   setTip: (tip: Tip | null) => void
+  fixed?: boolean // no zooming, for print
 }
 
-export function WorldMap({ summary, active, onSelect, setTip }: Props) {
+export function WorldMap({ summary, active, onSelect, setTip, fixed = false }: Props) {
   const [svgRef, width] = useWidth<SVGSVGElement>()
   const zoomRef = useRef<ZoomBehavior<SVGSVGElement, unknown>>(null)
   const [t, setT] = useState(zoomIdentity)
   const byCode = new Map(summary.map((s) => [s.country.code, s]))
 
   useEffect(() => {
+    if (fixed) return
     const behavior = zoom<SVGSVGElement, unknown>()
       .extent([[0, 0], [W, H]])
       .translateExtent([[0, 0], [W, H]])
@@ -75,7 +77,7 @@ export function WorldMap({ summary, active, onSelect, setTip }: Props) {
     const svg = select(svgRef.current!)
     svg.call(behavior)
     return () => void svg.on('.zoom', null)
-  }, [svgRef, setTip])
+  }, [svgRef, setTip, fixed])
 
   const zoomBy = (factor: number) => zoomRef.current?.scaleBy(select(svgRef.current!), factor)
   const reset = () => zoomRef.current?.transform(select(svgRef.current!), zoomIdentity)
@@ -124,11 +126,11 @@ export function WorldMap({ summary, active, onSelect, setTip }: Props) {
             })}
           </g>
         </svg>
-        <div className="zoom" role="group" aria-label="Map zoom">
+        {!fixed && <div className="zoom" role="group" aria-label="Map zoom">
           <button onClick={() => zoomBy(1.8)} disabled={t.k >= MAX_ZOOM} aria-label="Zoom in">+</button>
           <button onClick={() => zoomBy(1 / 1.8)} disabled={t.k <= 1} aria-label="Zoom out">−</button>
           {t.k > 1 && <button onClick={reset}>Reset</button>}
-        </div>
+        </div>}
       </div>
       <ul className="legend" aria-label="Map key">
         {BINS.map((b, i) => <li key={b.min}><i className={`bin-${i + 1}`} />{b.label}</li>)}

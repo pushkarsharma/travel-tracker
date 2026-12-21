@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { byCode } from './countries'
 import { fromCsv, mergeStays, toCsv } from './csv'
 import { formatDate, formatRange, isIsoDate, plural, toDay, todayIso, yearOf } from './dates'
+import { fileSafe, type Profile } from './profiles'
+import { ProfilesDialog, type ProfileName } from './ProfilesDialog'
+import { Report } from './Report'
 import { sampleStays } from './sample'
 import { StayForm } from './StayForm'
 import { inYear, intervalOf, newestFirst, staysOn, summarize, totalDays, yearsOf, type CountrySummary, type Stay } from './stays'
-import { newId, useStays } from './storage'
+import { newId, useProfiles } from './storage'
 import { Timeline } from './Timeline'
 import { Tooltip, type Tip } from './ui'
 import { WorldMap } from './WorldMap'
@@ -13,7 +17,7 @@ import { WorldMap } from './WorldMap'
 interface Notice {
   text: string
   details?: string[]
-  undo?: Stay
+  undo?: () => void
 }
 
 function useToday() {
@@ -28,12 +32,15 @@ function useToday() {
 
 export function App() {
   const today = useToday()
-  const { stays: saved, problem, save } = useStays()
+  const { profiles, problem, active: profile, activate, update } = useProfiles()
+  const saved = profile.stays
   const [sample, setSample] = useState(false)
   const [yearChoice, setYear] = useState<number | null>(null)
   const [date, setDate] = useState('')
   const [picked, setPicked] = useState<string | null>(null)
   const [editing, setEditing] = useState<Stay | 'new' | null>(null)
+  const [managing, setManaging] = useState(false)
+  const [reporting, setReporting] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [tip, setTip] = useState<Tip | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -60,36 +67,58 @@ export function App() {
     setPicked(null)
     if (isIsoDate(value) && year !== null && yearOf(value) !== year) setYear(null)
   }
-  const leaveSample = () => {
+  const resetView = () => {
     setSample(false)
     setPicked(null)
     setDate('')
     setYear(null)
   }
 
+  const setStays = (id: string, change: (stays: Stay[]) => Stay[]) =>
+    update((list) => list.map((p) => (p.id === id ? { ...p, stays: change(p.stays) } : p)))
+  const switchProfile = (id: string) => {
+    activate(id)
+    resetView()
+    setNotice(null)
+  }
+  const saveProfiles = (rows: ProfileName[]) => {
+    const removed = profiles.filter((p) => !rows.some((r) => r.id === p.id))
+    const added = rows.filter((r) => !profiles.some((p) => p.id === r.id))
+    update((list) => rows.map((r): Profile => ({ ...r, stays: list.find((p) => p.id === r.id)?.stays ?? [] })))
+    setManaging(false)
+    if (added.length) switchProfile(added[added.length - 1].id)
+    else if (removed.includes(profile)) switchProfile(rows[0].id)
+    setNotice(
+      removed.length
+        ? { text: `Deleted ${removed.map((p) => p.name).join(', ')}.`, undo: () => update((list) => [...list, ...removed]) }
+        : null,
+    )
+  }
+
   const saveStay = (values: Omit<Stay, 'id'>) => {
-    if (editing && editing !== 'new') save(saved.map((s) => (s.id === editing.id ? { ...values, id: s.id } : s)))
+    if (editing && editing !== 'new') setStays(profile.id, (list) => list.map((s) => (s.id === editing.id ? { ...values, id: s.id } : s)))
     else {
-      save([...saved, { ...values, id: newId() }])
-      if (sample) leaveSample()
+      setStays(profile.id, (list) => [...list, { ...values, id: newId() }])
+      if (sample) resetView()
     }
     setEditing(null)
     setNotice(null)
   }
   const removeStay = (stay: Stay) => {
-    save(saved.filter((s) => s.id !== stay.id))
-    setNotice({ text: `Deleted ${byCode.get(stay.country)!.name}, ${formatRange(stay.start, stay.end)}.`, undo: stay })
+    const { id } = profile
+    setStays(id, (list) => list.filter((s) => s.id !== stay.id))
+    setNotice({ text: `Deleted ${byCode.get(stay.country)!.name}, ${formatRange(stay.start, stay.end)}.`, undo: () => setStays(id, (list) => [...list, stay]) })
   }
   const importFile = async (file: File) => {
     const { stays: incoming, errors } = fromCsv(await file.text(), today)
     const merged = mergeStays(saved, incoming, newId)
     if (merged.added) {
-      save(merged.stays)
-      if (sample) leaveSample()
+      setStays(profile.id, () => merged.stays)
+      if (sample) resetView()
     }
     const skipped = incoming.length - merged.added
     setNotice({
-      text: `Imported ${plural(merged.added, 'stay')}.${skipped ? ` Skipped ${skipped} already here.` : ''}${errors.length ? ` ${plural(errors.length, 'problem')}:` : ''}`,
+      text: `Imported ${plural(merged.added, 'stay')} for ${profile.name}.${skipped ? ` Skipped ${skipped} already here.` : ''}${errors.length ? ` ${plural(errors.length, 'problem')}:` : ''}`,
       details: errors,
     })
   }
@@ -97,18 +126,62 @@ export function App() {
     const url = URL.createObjectURL(new Blob(['\uFEFF' + toCsv(saved)], { type: 'text/csv' }))
     const a = document.createElement('a')
     a.href = url
-    a.download = `travel-${today}.csv`
+    a.download = `travel-${fileSafe(profile.name)}-${today}.csv`
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 10_000)
   }
 
+  // Browsers suggest the page title as the PDF's file name.
+  const reportName = sample ? 'Sample traveller' : profile.name
+  const fileTitle = `Travel-${fileSafe(reportName)}-${year ?? 'all-time'}`
+  useEffect(() => {
+    const title = document.title
+    const before = () => {
+      flushSync(() => setReporting(true)) // also covers printing from the browser's own menu
+      document.title = fileTitle
+    }
+    const after = () => { document.title = title }
+    window.addEventListener('beforeprint', before)
+    window.addEventListener('afterprint', after)
+    return () => {
+      after()
+      window.removeEventListener('beforeprint', before)
+      window.removeEventListener('afterprint', after)
+    }
+  }, [fileTitle])
+  const exportPdf = () => {
+    flushSync(() => setReporting(true))
+    window.print()
+  }
+
+  const stats = (
+    <dl className="stats">
+      <Stat label="Countries and territories" value={visited.length} note={planned ? `${planned} more planned` : undefined} />
+      <Stat label="Days abroad" value={totalDays(stays, today, year)} />
+      <Stat label="Stays" value={listed.filter((s) => s.start <= today).length} />
+      <Stat label="Continents" value={new Set(visited.map((s) => s.country.continent)).size} />
+    </dl>
+  )
+
   return (
+    <>
     <main>
       <header>
-        <h1>Travel tracker</h1>
+        <div className="who">
+          <h1>Travel tracker</h1>
+          {!sample && (
+            <>
+              <select aria-label="Profile" value={profile.id} onChange={(e) => switchProfile(e.target.value)}>
+                {profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              <button onClick={() => setManaging(true)}>Edit profiles</button>
+            </>
+          )}
+        </div>
         <div className="actions">
           <button onClick={() => fileRef.current!.click()}>Import CSV</button>
           <button onClick={exportCsv} disabled={sample || !saved.length}>Export CSV</button>
+          <button onClick={exportPdf} disabled={!stays.length}>Export PDF</button>
           <button className="primary" onClick={() => setEditing('new')}>Add stay</button>
         </div>
         <input
@@ -125,7 +198,7 @@ export function App() {
       {sample && (
         <div className="banner">
           <span>You’re looking at made-up sample stays.</span>
-          <button onClick={leaveSample}>Close sample</button>
+          <button onClick={resetView}>Close sample</button>
         </div>
       )}
       {notice && (
@@ -136,7 +209,7 @@ export function App() {
             {(notice.details?.length ?? 0) > 8 && <span className="muted">and {notice.details!.length - 8} more</span>}
           </div>
           <div className="actions">
-            {notice.undo && <button onClick={() => { save([...saved, notice.undo!]); setNotice(null) }}>Undo</button>}
+            {notice.undo && <button onClick={() => { notice.undo!(); setNotice(null) }}>Undo</button>}
             <button onClick={() => setNotice(null)}>Dismiss</button>
           </div>
         </div>
@@ -144,10 +217,10 @@ export function App() {
 
       {!stays.length ? (
         <section className="card empty">
-          <h2>No stays yet</h2>
-          <p>Add each country you’ve been to with the dates you arrived and left. You’ll see them on a world map and a year-by-year timeline.</p>
+          <h2>No stays yet for {profile.name}</h2>
+          <p>Add each country visited, with the arrival and departure dates. They’ll appear on a world map and a year-by-year timeline.</p>
           <div className="actions">
-            <button className="primary" onClick={() => setEditing('new')}>Add your first stay</button>
+            <button className="primary" onClick={() => setEditing('new')}>Add the first stay</button>
             <button onClick={() => { setSample(true); setNotice(null) }}>Look at a sample</button>
           </div>
           <p className="muted">To import many at once, use a CSV with the columns <code>country, place, start, end, notes</code> and dates as <code>YYYY-MM-DD</code>.</p>
@@ -174,12 +247,7 @@ export function App() {
             )}
           </div>
 
-          <dl className="stats">
-            <Stat label="Countries and territories" value={visited.length} note={planned ? `${planned} more planned` : undefined} />
-            <Stat label="Days abroad" value={totalDays(stays, today, year)} />
-            <Stat label="Stays" value={listed.filter((s) => s.start <= today).length} />
-            <Stat label="Continents" value={new Set(visited.map((s) => s.country.continent)).size} />
-          </dl>
+          {stats}
 
           <div className="split">
             <section className="card">
@@ -199,42 +267,24 @@ export function App() {
 
           <section className="card">
             <h2>All stays</h2>
-            <div className="scroll">
-              <table>
-                <thead><tr><th>Country</th><th>Place</th><th>Dates</th><th className="num">Days</th>{!sample && <th><span className="sr">Actions</span></th>}</tr></thead>
-                <tbody>
-                  {listed.map((s) => {
-                    const country = byCode.get(s.country)!
-                    const [a, b] = intervalOf(s, today)
-                    return (
-                      <tr key={s.id}>
-                        <td className="nowrap">{country.flag} {country.name}</td>
-                        <td>{s.place}{s.notes && <div className="muted notes">{s.notes}</div>}</td>
-                        <td className="nowrap">{formatRange(s.start, s.end)}{s.start > today && <span className="muted"> (planned)</span>}</td>
-                        <td className="num">{(b - a + 1).toLocaleString()}</td>
-                        {!sample && (
-                          <td className="nowrap row-actions">
-                            <button aria-label={`Edit ${country.name}, ${formatRange(s.start, s.end)}`} onClick={() => setEditing(s)}>Edit</button>
-                            <button aria-label={`Delete ${country.name}, ${formatRange(s.start, s.end)}`} onClick={() => removeStay(s)}>Delete</button>
-                          </td>
-                        )}
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
+            <StayTable stays={listed} today={today} actions={sample ? undefined : { edit: setEditing, remove: removeStay }} />
           </section>
         </>
       )}
 
       <footer className="muted">
-        Stays are saved only in this browser. Export a CSV to back them up or move them to another device. Arrival and departure days both count; a day split between two countries counts once in “Days abroad”.
+        Profiles and stays are saved only in this browser. Export a CSV of each profile to back it up or move it to another device. Arrival and departure days both count; a day split between two countries counts once in “Days abroad”.
       </footer>
 
       {editing && <StayForm stay={editing === 'new' ? null : editing} today={today} onSave={saveStay} onClose={() => setEditing(null)} />}
+      {managing && <ProfilesDialog profiles={profiles} onSave={saveProfiles} onClose={() => setManaging(false)} />}
       <Tooltip tip={tip} />
     </main>
+    {reporting && stays.length > 0 && (
+      <Report name={reportName} year={year} years={years} stays={stays} summary={summary} today={today} stats={stats}
+        table={<StayTable stays={listed} today={today} />} />
+    )}
+    </>
   )
 }
 
@@ -296,5 +346,42 @@ function CountryList({ summary, selected, onSelect }: { summary: CountrySummary[
         )
       })}
     </ul>
+  )
+}
+
+interface StayTableProps {
+  stays: Stay[]
+  today: string
+  actions?: { edit: (stay: Stay) => void; remove: (stay: Stay) => void }
+}
+
+function StayTable({ stays, today, actions }: StayTableProps) {
+  return (
+    <div className="scroll">
+      <table>
+        <thead><tr><th>Country</th><th>Place</th><th>Dates</th><th className="num">Days</th>{actions && <th><span className="sr">Actions</span></th>}</tr></thead>
+        <tbody>
+          {stays.map((s) => {
+            const country = byCode.get(s.country)!
+            const range = formatRange(s.start, s.end)
+            const [a, b] = intervalOf(s, today)
+            return (
+              <tr key={s.id}>
+                <td className="nowrap">{country.flag} {country.name}</td>
+                <td>{s.place}{s.notes && <div className="muted notes">{s.notes}</div>}</td>
+                <td className="nowrap">{range}{s.start > today && <span className="muted"> (planned)</span>}</td>
+                <td className="num">{(b - a + 1).toLocaleString()}</td>
+                {actions && (
+                  <td className="nowrap row-actions">
+                    <button aria-label={`Edit ${country.name}, ${range}`} onClick={() => actions.edit(s)}>Edit</button>
+                    <button aria-label={`Delete ${country.name}, ${range}`} onClick={() => actions.remove(s)}>Delete</button>
+                  </td>
+                )}
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
   )
 }

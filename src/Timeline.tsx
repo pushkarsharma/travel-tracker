@@ -40,17 +40,17 @@ export function Timeline({ stays, years, today, date, active, onSelect, setTip }
       <div className="axis" ref={ref} aria-hidden="true">{names.map((m, i) => <span key={i}>{m}</span>)}</div>
       {years.map((year) => {
         const [first, last] = yearInterval(year)
-        const at = (day: number) => ((day - first) / (last - first + 1)) * width
+        const at = (day: number) => ((day - first) / (last - first + 1)) * 100 // percent, so it survives resizing for print
         const { bars, lanes } = layoutYear(stays, year, today)
         const line = (iso: string, className: string) =>
-          yearOf(iso) === year && <span className={className} style={{ left: at(toDay(iso)) }} />
+          yearOf(iso) === year && <span className={className} style={{ left: `${at(toDay(iso))}%` }} />
         return (
           <div className="year" key={year}>
             <h3>{year}</h3>
             <div className="lanes" style={{ height: lanes * LANE + 8 }}>
-              {names.map((_, m) => <span key={m} className="tick" style={{ left: at(toDay(`${year}-${String(m + 1).padStart(2, '0')}-01`)) }} />)}
+              {names.map((_, m) => <span key={m} className="tick" style={{ left: `${at(toDay(`${year}-${String(m + 1).padStart(2, '0')}-01`))}%` }} />)}
               {bars.map((bar) => (
-                <Bar key={bar.stay.id} bar={bar} x={at(bar.from)} w={Math.max(MIN_BAR, at(Math.max(bar.to, bar.from + 1)) - at(bar.from) - GAP)}
+                <Bar key={bar.stay.id} bar={bar} x={at(bar.from)} w={at(Math.max(bar.to, bar.from + 1)) - at(bar.from)} trackWidth={width}
                   today={today} dim={!!active && !active.has(bar.stay.country)} onSelect={onSelect} setTip={setTip} />
               ))}
               {line(today, 'today')}
@@ -65,15 +65,16 @@ export function Timeline({ stays, years, today, date, active, onSelect, setTip }
 
 interface BarProps {
   bar: TimelineBar
-  x: number
+  x: number // percent of the year
   w: number
+  trackWidth: number // px
   today: string
   dim: boolean
   onSelect: (code: string) => void
   setTip: (tip: Tip | null) => void
 }
 
-function Bar({ bar, x, w, today, dim, onSelect, setTip }: BarProps) {
+function Bar({ bar, x, w, trackWidth, today, dim, onSelect, setTip }: BarProps) {
   const { stay } = bar
   const country = byCode.get(stay.country)!
   const planned = stay.start > today
@@ -81,7 +82,7 @@ function Bar({ bar, x, w, today, dim, onSelect, setTip }: BarProps) {
   const [a, b] = intervalOf(stay, today)
   const days = plural(b - a + 1, 'day')
   const title = stay.place ? `${stay.place}, ${country.name}` : country.name
-  const label = [`${country.flag} ${country.name}`, country.flag].find((l) => textWidth(l) + 12 <= w)
+  const label = [`${country.flag} ${country.name}`, country.flag].find((l) => textWidth(l) + 12 <= (w / 100) * trackWidth - GAP)
   const tip = (
     <>
       <strong>{range}</strong>
@@ -95,7 +96,7 @@ function Bar({ bar, x, w, today, dim, onSelect, setTip }: BarProps) {
   return (
     <button
       className={`bar${planned ? ' planned' : ''}${dim ? ' dim' : ''}${edges}`}
-      style={{ left: x, width: w, top: bar.lane * LANE + 5 }}
+      style={{ left: `${x}%`, width: `max(${MIN_BAR}px, calc(${w}% - ${GAP}px))`, top: bar.lane * LANE + 5 }}
       aria-label={`${title}, ${range}, ${days}${planned ? ', planned' : ''}`}
       onPointerMove={(e) => setTip({ x: e.clientX, y: e.clientY, content: tip })}
       onPointerLeave={() => setTip(null)}

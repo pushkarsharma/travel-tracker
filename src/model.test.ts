@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { findCountry } from './countries'
 import { fromCsv, mergeStays, toCsv } from './csv'
 import { countDays, isIsoDate, toDay, todayIso } from './dates'
+import { fileSafe, nameProblem, parseSaved } from './profiles'
 import { sampleStays } from './sample'
 import { dateProblem, isStay, layoutYear, staysOn, summarize, totalDays, yearsOf, type Stay } from './stays'
 
@@ -95,5 +96,33 @@ describe('csv', () => {
   it('skips duplicates on re-import', () => {
     const s = stay('FR', '2025-01-01', '2025-01-02')
     expect(mergeStays([s], [s, { ...s, start: '2024-01-01' }], () => 'x').added).toBe(1)
+  })
+})
+
+describe('profiles', () => {
+  const s = stay('FR', '2025-01-01', '2025-01-02')
+  it('moves stays saved before profiles existed into a first profile', () => {
+    const { profiles } = parseSaved(null, JSON.stringify([s]))
+    expect(profiles).toEqual([{ id: 'default', name: 'Me', stays: [s] }])
+    expect(parseSaved(null, null).profiles[0].stays).toEqual([])
+  })
+  it('prefers saved profiles and counts unreadable stays', () => {
+    const saved = [{ id: 'a', name: 'Ana', stays: [s, { country: '??' }] }, { id: 'b', name: 'Bo', stays: [] }]
+    const { profiles, dropped } = parseSaved(JSON.stringify(saved), JSON.stringify([s, s]))
+    expect(profiles.map((p) => [p.name, p.stays.length])).toEqual([['Ana', 1], ['Bo', 0]])
+    expect(dropped).toBe(1)
+  })
+  it('refuses damaged data instead of returning an empty list', () => {
+    for (const bad of ['{}', '[]', '[null]', '[{"id":"a","name":"A"}]', 'x']) expect(() => parseSaved(bad, null)).toThrow()
+  })
+  it('requires distinct, non-empty names', () => {
+    expect(nameProblem(['Ana', 'Bo'])).toBeNull()
+    expect(nameProblem(['Ana', ' ana '])).toMatch(/ana/)
+    expect(nameProblem(['Ana', ' '])).toMatch(/needs a name/)
+    expect(nameProblem([])).toMatch(/at least one/)
+  })
+  it('makes safe file names', () => {
+    expect(fileSafe('José / Åsa')).toBe('José-Åsa')
+    expect(fileSafe('??')).toBe('profile')
   })
 })
